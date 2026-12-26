@@ -17,264 +17,106 @@
 
 MoveGenerator::MoveGenerator(Board& board) : board(board){}
 
-std::vector<Move> MoveGenerator::generate_moves(){
+std::vector<Move> MoveGenerator::generate_moves(bool captures_only){
 
     std::vector<Move> moves; 
-    generate_legal_moves(moves);
+    generate_legal_moves(moves, captures_only);
     return moves;
 }
 
-void MoveGenerator::generate_pawn_moves(std::vector<Move>& moves){
+//Pushes from->to if the target is empty or an enemy; returns true if the square was empty (a slider can keep going)
+bool MoveGenerator::add_target(int from, int to, std::vector<Move>& moves, bool captures_only){
 
-    bool is_white = board.is_white_turn(); 
-    int direction = (is_white ? -8 : +8);
-    Piece my_pawn = is_white ? WHITE_PAWN : BLACK_PAWN; 
-    for(auto i = 0; i < 64; i++){
+    Piece target = board.get_piece(to);
+    if (target == EMPTY) {
+        if (!captures_only) moves.emplace_back(from, to);
+        return true;
+    }
+    if (is_white_piece(target) != board.is_white_turn()) moves.emplace_back(from, to, EMPTY, target);
+    return false;
+}
 
-        if(board.get_piece(i) != my_pawn) continue; 
-        int from = i; 
-        int to = i + direction; 
+void MoveGenerator::generate_pawn_moves(int from, std::vector<Move>& moves, bool captures_only){
 
-        //Possibility 1: pawn moves forward one square
-        //Possibility 2: pawn moves forward two squares from starting rank
-        //Possibility 3: Diagonal Captures
-        //Possibility 4: Promotion then 4 new promotions are possible with diagonal captures or moving forward
-        //Possibility 5: En-passant
-        
-        if (to >= 0 && to < 64 && board.get_piece(to) == EMPTY) {
-            if (to < 8 || to > 55) {
-                moves.push_back(Move(from, to, is_white ? WHITE_QUEEN : BLACK_QUEEN));
-                moves.push_back(Move(from, to, is_white ? WHITE_ROOK : BLACK_ROOK));
-                moves.push_back(Move(from, to, is_white ? WHITE_BISHOP : BLACK_BISHOP));
-                moves.push_back(Move(from, to, is_white ? WHITE_KNIGHT : BLACK_KNIGHT));
-            } else {
-                moves.push_back(Move(from, to));
-            }
-            int start_rank_min = is_white ? 48 : 8;
-            int start_rank_max = is_white ? 55 : 15;
-            int two_forward = i + 2 * direction;
-            if (i >= start_rank_min && i <= start_rank_max && board.get_piece(two_forward) == EMPTY) {
-                moves.push_back(Move(from, two_forward));
-            }
+    //Possibility 1: pawn moves forward one square
+    //Possibility 2: pawn moves forward two squares from starting rank
+    //Possibility 3: Diagonal Captures
+    //Possibility 4: Promotion then 4 new promotions are possible with diagonal captures or moving forward
+    //Possibility 5: En-passant
+
+    static const Piece PROMOTIONS[2][4] = {
+        {WHITE_QUEEN, WHITE_ROOK, WHITE_BISHOP, WHITE_KNIGHT},
+        {BLACK_QUEEN, BLACK_ROOK, BLACK_BISHOP, BLACK_KNIGHT}
+    };
+    bool is_white = board.is_white_turn();
+    int forward = is_white ? -1 : +1;
+
+    auto push = [&](int to, Piece captured) {
+        if (to < 8 || to > 55) {
+            for (Piece promo : PROMOTIONS[is_white ? 0 : 1]) moves.emplace_back(from, to, promo, captured);
+        } else {
+            moves.emplace_back(from, to, EMPTY, captured);
         }
-        int curr_file = i % 8;
-        int capture_left  = (curr_file > 0) ? i + direction - 1 : -1;
-        int capture_right = (curr_file < 7) ? i + direction + 1 : -1;
+    };
 
-        for (int capture : {capture_left, capture_right}) {
-            if (capture < 0 || capture >= 64) continue;
-
-            Piece target = board.get_piece(capture);
-
-            if (target != EMPTY && is_white != (target < BLACK_PAWN)) {
-                if (capture < 8 || capture > 55) {
-                    moves.push_back(Move(from, capture, is_white ? WHITE_QUEEN : BLACK_QUEEN, target));
-                    moves.push_back(Move(from, capture, is_white ? WHITE_ROOK : BLACK_ROOK, target));
-                    moves.push_back(Move(from, capture, is_white ? WHITE_BISHOP : BLACK_BISHOP, target));
-                    moves.push_back(Move(from, capture, is_white ? WHITE_KNIGHT : BLACK_KNIGHT, target));
-                } else {
-                    moves.push_back(Move(from, capture, EMPTY, target));
-                }
-            }
-            else if (capture == board.get_en_passant()) {
-                moves.push_back(Move(from, capture, EMPTY, is_white ? BLACK_PAWN : WHITE_PAWN, true));
-            }
-        }
+    int one = shift(from, 0, forward);
+    if (!captures_only && one >= 0 && board.get_piece(one) == EMPTY) {
+        push(one, EMPTY);
+        int two = shift(from, 0, 2 * forward);
+        if (from / 8 == (is_white ? 6 : 1) && board.get_piece(two) == EMPTY) moves.emplace_back(from, two);
     }
 
+    for (int side : {-1, +1}) {
+        int to = shift(from, side, forward);
+        if (to < 0) continue;
+        Piece target = board.get_piece(to);
+        if (target != EMPTY && is_white_piece(target) != is_white) push(to, target);
+        else if (to == board.get_en_passant()) {
+            moves.emplace_back(from, to, EMPTY, is_white ? BLACK_PAWN : WHITE_PAWN, true);
+        }
+    }
 }
-void MoveGenerator::generate_bishop_moves(std::vector<Move>& moves){
+
+//Bishops, rooks and queens: walk each direction in KING_DIRS[first_dir..last_dir) until blocked
+void MoveGenerator::generate_slides(int from, int first_dir, int last_dir, std::vector<Move>& moves, bool captures_only){
+
+    for (int d = first_dir; d < last_dir; d++) {
+        int to = shift(from, KING_DIRS[d][0], KING_DIRS[d][1]);
+        while (to >= 0 && add_target(from, to, moves, captures_only)) {
+            to = shift(to, KING_DIRS[d][0], KING_DIRS[d][1]);
+        }
+    }
+}
+
+//Knights and kings: one hop in each direction
+void MoveGenerator::generate_steps(int from, const int (&dirs)[8][2], std::vector<Move>& moves, bool captures_only){
+
+    for (const auto& dir : dirs) {
+        int to = shift(from, dir[0], dir[1]);
+        if (to >= 0) add_target(from, to, moves, captures_only);
+    }
+}
+
+void MoveGenerator::generate_pseudo_legal(std::vector<Move>& moves, bool captures_only){
 
     bool is_white = board.is_white_turn();
-    Piece my_bishop = is_white ? WHITE_BISHOP : BLACK_BISHOP;
-    int directions[4] = {-9, -7, +7, +9};
 
-    for(auto i = 0; i < 64; i++) {
+    for (int from = 0; from < 64; from++) {
+        Piece p = board.get_piece(from);
+        if (p == EMPTY || is_white_piece(p) != is_white) continue;
 
-        if (board.get_piece(i) != my_bishop) continue;
-        int from = i;
-
-        for (int dir : directions) {
-            int sq = from + dir;
-
-            while (sq >= 0 && sq < 64) {
-
-                int prev_file = (sq - dir) % 8;
-                int curr_file = sq % 8;
-                if (abs(curr_file - prev_file) != 1) break;
-
-                Piece target = board.get_piece(sq);
-
-                if (target == EMPTY) {
-                    moves.push_back(Move(from, sq));
-
-                } else {
-                    bool is_enemy = is_white ? (target >= BLACK_PAWN) : (target < BLACK_PAWN && target != EMPTY);
-                    if (is_enemy) {
-                        moves.push_back(Move(from, sq, EMPTY, target));
-                    }
-                    break;
-                }
-                sq += dir;
-            }
-        }
-    }
-
-}
-void MoveGenerator::generate_rook_moves(std::vector<Move>& moves){
-
-    bool is_white = board.is_white_turn();
-    Piece my_rook = is_white ? WHITE_ROOK : BLACK_ROOK;
-    int direction[4] = {1, -1, +8, -8}; 
-
-    for(auto i = 0; i < 64; i++){
-
-        if(board.get_piece(i) != my_rook) continue; 
-        int from = i; 
-
-        for(int dir : direction){
-
-            int potential_move = i + dir;
-            
-            while (potential_move >= 0 && potential_move < 64) {
-
-                if (dir == 1 || dir == -1) {
-                    int prev_file = (potential_move - dir) % 8;
-                    int curr_file = potential_move % 8;
-                    if (abs(curr_file - prev_file) != 1) break;
-                }
-
-                Piece target = board.get_piece(potential_move);
-
-                if (target == EMPTY) {
-                    moves.push_back(Move(from, potential_move));
-
-                } else {
-                    bool is_enemy = is_white ? (target >= BLACK_PAWN) : (target < BLACK_PAWN && target != EMPTY);
-                    if (is_enemy) {
-                        moves.push_back(Move(from, potential_move, EMPTY, target));
-                    }
-                    break;
-                }
-                potential_move += dir;
-            }
+        switch (p) {
+            case WHITE_PAWN:   case BLACK_PAWN:   generate_pawn_moves(from, moves, captures_only); break;
+            case WHITE_KNIGHT: case BLACK_KNIGHT: generate_steps(from, KNIGHT_DIRS, moves, captures_only); break;
+            case WHITE_BISHOP: case BLACK_BISHOP: generate_slides(from, 4, 8, moves, captures_only); break;
+            case WHITE_ROOK:   case BLACK_ROOK:   generate_slides(from, 0, 4, moves, captures_only); break;
+            case WHITE_QUEEN:  case BLACK_QUEEN:  generate_slides(from, 0, 8, moves, captures_only); break;
+            case WHITE_KING:   case BLACK_KING:   generate_steps(from, KING_DIRS, moves, captures_only); break;
+            default: break;
         }
     }
 }
-void MoveGenerator::generate_knight_moves(std::vector<Move>& moves){
 
-    bool is_white = board.is_white_turn(); 
-    Piece my_knight = is_white ? WHITE_KNIGHT : BLACK_KNIGHT; 
-    int direction[8] = {-17, -15, -10, -6, +17, +15, +10, +6};
-
-    for(auto i = 0; i < 64; i++){
-        if(board.get_piece(i) != my_knight) continue; 
-        int from = i; 
-
-        for(int dir : direction){
-
-            int potential_move = i + dir;
-            
-            if (potential_move >= 0 && potential_move < 64) {
-
-                int prev_file = (potential_move - dir) % 8;
-                int curr_file = potential_move % 8;
-                if (abs(curr_file - prev_file) != 1 && abs(curr_file - prev_file) != 2) continue;
-
-                Piece target = board.get_piece(potential_move);
-
-                if (target == EMPTY) {
-                    moves.push_back(Move(from, potential_move));
-
-                } else {
-                    bool is_enemy = is_white ? (target >= BLACK_PAWN) : (target < BLACK_PAWN && target != EMPTY);
-                    if (is_enemy) {
-                        moves.push_back(Move(from, potential_move, EMPTY, target));
-                    }
-                }
-            }
-        }
-    }
-}
-void MoveGenerator::generate_queen_moves(std::vector<Move>& moves){
-
-    bool is_white = board.is_white_turn();
-    Piece my_queen = is_white ? WHITE_QUEEN : BLACK_QUEEN;
-    int direction[8] = {1, -1, +8, -8, -9, -7, +7, +9}; 
-
-    for(auto i = 0; i < 64; i++){
-
-        if(board.get_piece(i) != my_queen) continue; 
-        int from = i; 
-
-        for(int dir : direction){
-
-            int potential_move = i + dir;
-            
-            while (potential_move >= 0 && potential_move < 64) {
-
-                if (dir != 8 && dir != -8) {
-                    int prev_file = (potential_move - dir) % 8;
-                    int curr_file = potential_move % 8;
-                    if (abs(curr_file - prev_file) != 1) break;
-                }
-
-                Piece target = board.get_piece(potential_move);
-
-                if (target == EMPTY) {
-                    moves.push_back(Move(from, potential_move));
-
-                } else {
-                    bool is_enemy = is_white ? (target >= BLACK_PAWN) : (target < BLACK_PAWN && target != EMPTY);
-                    if (is_enemy) {
-                        moves.push_back(Move(from, potential_move, EMPTY, target));
-                    }
-                    break;
-                }
-                potential_move += dir;
-            }
-        }
-    }
-}
-void MoveGenerator::generate_king_moves(std::vector<Move>& moves){
-
-    bool is_white = board.is_white_turn(); 
-    Piece my_king = is_white ? WHITE_KING : BLACK_KING; 
-    int direction[8] = {-1, +1, -8, +8, -9, +7, +9, -7}; 
-
-    for(auto i = 0; i < 64; i++){
-
-        if(board.get_piece(i) != my_king) continue; 
-        int from = i; 
-
-        for(int dir : direction){
-
-            int potential_move = i + dir;
-            
-            if (potential_move >= 0 && potential_move < 64) {
-
-                if (dir != 8 && dir != -8) {
-                    int prev_file = (potential_move - dir) % 8;
-                    int curr_file = potential_move % 8;
-                    if (abs(curr_file - prev_file) != 1) continue;
-                }
-
-                Piece target = board.get_piece(potential_move);
-
-                if (target == EMPTY) {
-                    moves.push_back(Move(from, potential_move));
-
-                } else {
-                    bool is_enemy = is_white ? (target >= BLACK_PAWN) : (target < BLACK_PAWN && target != EMPTY);
-                    if (is_enemy) {
-                        moves.push_back(Move(from, potential_move, EMPTY, target));
-                    }
-                }
-                potential_move += dir;
-            }
-        }
-    }
-}
 void MoveGenerator::generate_castling_moves(std::vector<Move>& moves){
     bool is_white = board.is_white_turn();
 
@@ -328,22 +170,19 @@ void MoveGenerator::generate_castling_moves(std::vector<Move>& moves){
     }
 }
 
-void MoveGenerator::generate_legal_moves(std::vector<Move>& moves){
+void MoveGenerator::generate_legal_moves(std::vector<Move>& moves, bool captures_only){
     std::vector<Move> pseudo_legal;
-    
-    generate_pawn_moves(pseudo_legal);
-    generate_rook_moves(pseudo_legal);
-    generate_bishop_moves(pseudo_legal);
-    generate_queen_moves(pseudo_legal);
-    generate_king_moves(pseudo_legal);
-    generate_knight_moves(pseudo_legal);
-    generate_castling_moves(pseudo_legal);
+    pseudo_legal.reserve(64);
 
+    generate_pseudo_legal(pseudo_legal, captures_only);
+    if (!captures_only) generate_castling_moves(pseudo_legal);
+
+    bool is_white = board.is_white_turn();
     for (auto& move : pseudo_legal) {
-    board.make_move(move);
-    if (!board.is_in_check(!board.is_white_turn())) {
-        moves.push_back(move);
+        board.make_move(move);
+        if (!board.is_in_check(is_white)) {
+            moves.push_back(move);
+        }
+        board.unmake_move(move);
     }
-    board.unmake_move(move);
-}
 }

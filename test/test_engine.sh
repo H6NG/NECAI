@@ -1,6 +1,6 @@
 #!/bin/bash
 
-ENGINE="$(dirname "$0")/../documentation/necai_engine"
+ENGINE="$(dirname "$0")/../necai_engine"
 
 PASS=0
 FAIL=0

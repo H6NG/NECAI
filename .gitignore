@@ -8,6 +8,7 @@ necai/
 # A stale committed binary can make `make` think it's up to date and skip
 # the rebuild, leaving a wrong-architecture executable in the deploy.
 *.o
+*.d
 necai_engine
 top_moves
 eval_stream

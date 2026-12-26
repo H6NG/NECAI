@@ -22,6 +22,7 @@ class Board {
         void make_move(const Move& move);
         void unmake_move(const Move& move);
         bool is_in_check(bool is_white) const;
+        bool is_square_attacked(int square, bool by_white) const;
         void flip_turn();
 
     private: 
@@ -35,6 +36,7 @@ class Board {
         int en_passant; 
         int halfmove; 
         int fullmove;
+        int king_square[2] = {-1, -1}; //[0] white, [1] black, so is_in_check doesn't scan the board
 
         //helper func 
         void parse_pieces(const std::string& board_part); 

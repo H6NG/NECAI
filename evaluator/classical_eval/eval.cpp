@@ -198,16 +198,19 @@ int Eval::evaluate_king_safety() {
     return score;
 }
 
+// Counts pseudo-legal moves: skipping the legality check makes this several times cheaper,
+// and the odd move that would leave the king in check barely matters for a mobility bonus.
 int Eval::evaluate_mobility() {
-    std::vector<Move> my_moves;
-    generator.generate_legal_moves(my_moves);
+    std::vector<Move> moves;
+    moves.reserve(64);
+    generator.generate_pseudo_legal(moves);
+    int my_moves = (int)moves.size();
 
     // temporarily flip turn to count opponent moves
+    moves.clear();
     board.flip_turn();
-    MoveGenerator opp_gen(board);
-    std::vector<Move> opp_moves;
-    opp_gen.generate_legal_moves(opp_moves);
+    generator.generate_pseudo_legal(moves);
     board.flip_turn();
 
-    return ((int)my_moves.size() - (int)opp_moves.size()) * 5;
+    return (my_moves - (int)moves.size()) * 5;
 }
