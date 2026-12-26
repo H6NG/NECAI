@@ -41,8 +41,12 @@ $(EVAL_STREAM): $(EVAL_STREAM_OBJS)
 $(TOP_MOVES): $(TOP_MOVES_OBJS)
 	$(CXX) $(CXXFLAGS) -o $(TOP_MOVES) $(TOP_MOVES_OBJS)
 
+# -MMD -MP writes a .d file per object listing the headers it includes, so editing a header rebuilds its users.
 %.o: %.cpp
-	$(CXX) $(CXXFLAGS) $(IFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(IFLAGS) -MMD -MP -c $< -o $@
+
+-include $(sort $(OBJS:.o=.d) $(EVAL_STREAM_OBJS:.o=.d) $(TOP_MOVES_OBJS:.o=.d))
 
 clean:
 	rm -f $(OBJS) $(EVAL_STREAM_OBJS) $(TOP_MOVES_OBJS) $(TARGET) $(EVAL_STREAM) $(TOP_MOVES)
+	rm -f $(OBJS:.o=.d) $(EVAL_STREAM_OBJS:.o=.d) $(TOP_MOVES_OBJS:.o=.d)

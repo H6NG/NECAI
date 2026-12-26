@@ -152,13 +152,13 @@ void Board::parse_pieces(const std::string& board_part){
                 case 'B': squares[index] = WHITE_BISHOP; break;
                 case 'R': squares[index] = WHITE_ROOK; break;
                 case 'Q': squares[index] = WHITE_QUEEN; break;
-                case 'K': squares[index] = WHITE_KING; break;
+                case 'K': squares[index] = WHITE_KING; king_square[0] = index; break;
                 case 'p': squares[index] = BLACK_PAWN; break;
                 case 'n': squares[index] = BLACK_KNIGHT; break;
                 case 'b': squares[index] = BLACK_BISHOP; break;
                 case 'r': squares[index] = BLACK_ROOK; break;
                 case 'q': squares[index] = BLACK_QUEEN; break;
-                case 'k': squares[index] = BLACK_KING; break;
+                case 'k': squares[index] = BLACK_KING; king_square[1] = index; break;
             }
             index++; 
         }
@@ -277,8 +277,8 @@ void Board::make_move(const Move& move){
     en_passant = is_double_push ? (move.from + move.to) / 2 : -1;
 
     //we need to update castling rights
-    if (piece == WHITE_KING) { castle_wk = false; castle_wq = false; }
-    if (piece == BLACK_KING) { castle_bk = false; castle_bq = false; }
+    if (piece == WHITE_KING) { castle_wk = false; castle_wq = false; king_square[0] = move.to; }
+    if (piece == BLACK_KING) { castle_bk = false; castle_bq = false; king_square[1] = move.to; }
     if (move.from == 63 || move.to == 63) castle_wk = false;
     if (move.from == 56 || move.to == 56) castle_wq = false;
     if (move.from == 7 || move.to == 7 ) castle_bk = false;
@@ -311,6 +311,8 @@ void Board::unmake_move(const Move& move){
     Piece piece = squares[move.to];
     if (move.promotion != EMPTY) piece = white_turn ? WHITE_PAWN : BLACK_PAWN;
     squares[move.from] = piece;
+    if (piece == WHITE_KING) king_square[0] = move.from;
+    if (piece == BLACK_KING) king_square[1] = move.from;
     // restore captured piece (EMPTY if none)
     squares[move.to] = move.captured;  
     //we undo the en_passant
@@ -348,78 +350,36 @@ bool Board::get_castling_bq() const {
 
 bool Board::is_in_check(bool is_white) const{
 
-    Piece my_king = is_white ? WHITE_KING : BLACK_KING; 
-    Piece enemy_rook = is_white ? BLACK_ROOK : WHITE_ROOK;
-    Piece enemy_queen = is_white ? BLACK_QUEEN : WHITE_QUEEN;
-    Piece enemy_bishop = is_white ? BLACK_BISHOP : WHITE_BISHOP;
-    Piece enemy_knight = is_white ? BLACK_KNIGHT : WHITE_KNIGHT;
-    Piece enemy_pawn = is_white ? BLACK_PAWN : WHITE_PAWN;
-    Piece enemy_king = is_white ? BLACK_KING : WHITE_KING;
+    int king = king_square[is_white ? 0 : 1];
+    return king != -1 && is_square_attacked(king, !is_white);
 
-    int king_square = -1;
+}
 
-    for (int i = 0; i < 64; i++) {
-        if (squares[i] == my_king) {
-            king_square = i;
+bool Board::is_square_attacked(int square, bool by_white) const{
+
+    auto holds = [&](int sq, Piece white_piece, Piece black_piece) {
+        return sq >= 0 && squares[sq] == (by_white ? white_piece : black_piece);
+    };
+
+    //pawns attack diagonally forward, so look one row behind from the attacker's side
+    int pawn_row = by_white ? +1 : -1;
+    if (holds(shift(square, -1, pawn_row), WHITE_PAWN, BLACK_PAWN) ||
+        holds(shift(square, +1, pawn_row), WHITE_PAWN, BLACK_PAWN)) return true;
+
+    for (const auto& dir : KNIGHT_DIRS) {
+        if (holds(shift(square, dir[0], dir[1]), WHITE_KNIGHT, BLACK_KNIGHT)) return true;
+    }
+
+    for (int d = 0; d < 8; d++) {
+        if (holds(shift(square, KING_DIRS[d][0], KING_DIRS[d][1]), WHITE_KING, BLACK_KING)) return true;
+
+        //first four directions are rook lines, last four bishop lines; queens use both
+        Piece slider = d < 4 ? (by_white ? WHITE_ROOK : BLACK_ROOK) : (by_white ? WHITE_BISHOP : BLACK_BISHOP);
+        Piece queen = by_white ? WHITE_QUEEN : BLACK_QUEEN;
+        for (int sq = shift(square, KING_DIRS[d][0], KING_DIRS[d][1]); sq >= 0; sq = shift(sq, KING_DIRS[d][0], KING_DIRS[d][1])) {
+            if (squares[sq] == EMPTY) continue;
+            if (squares[sq] == slider || squares[sq] == queen) return true;
             break;
-        }
-    }
-    
-    if (king_square == -1) {
-        return false;
-    }
-
-    //check various attack from enemy 
-    for (int dir : {1, -1, 8, -8}) {
-        int sq = king_square + dir;
-        while (sq >= 0 && sq < 64) {
-            if (dir == 1 || dir == -1) {
-                if (abs(sq % 8 - (sq - dir) % 8) != 1) break;
-            }
-            Piece p = squares[sq];
-            if (p == enemy_rook || p == enemy_queen) return true;
-            if (p != EMPTY) break;
-            sq += dir;
-        }
-    }
-
-    for (int dir : {7, -7, 9, -9}) {
-        int sq = king_square + dir;
-        while (sq >= 0 && sq < 64) {
-            if (abs(sq % 8 - (sq - dir) % 8) != 1) break;
-            Piece p = squares[sq];
-            if (p == enemy_bishop || p == enemy_queen) return true;
-            if (p != EMPTY) break;
-            sq += dir;
-        }
-    }
-
-    for (int dir : {-17, -15, -10, -6, 17, 15, 10, 6}) {
-        int sq = king_square + dir;
-        if (sq >= 0 && sq < 64) {
-            if (abs(sq % 8 - king_square % 8) == 1 || abs(sq % 8 - king_square % 8) == 2) {
-                if (squares[sq] == enemy_knight) return true;
-            }
-        }
-    }
-
-    int pawn_dir = is_white ? -8 : 8;
-    for (int dir : {pawn_dir - 1, pawn_dir + 1}) {
-        int sq = king_square + dir;
-        if (sq >= 0 && sq < 64) {
-            if (abs(sq % 8 - king_square % 8) == 1) {
-                if (squares[sq] == enemy_pawn) return true;
-            }
-        }
-    }
-
-    for (int dir : {1, -1, 8, -8, 7, -7, 9, -9}) {
-        int sq = king_square + dir;
-        if (sq >= 0 && sq < 64) {
-            if (dir != 8 && dir != -8) {
-                if (abs(sq % 8 - king_square % 8) != 1) continue;
-            }
-            if (squares[sq] == enemy_king) return true;
         }
     }
 
