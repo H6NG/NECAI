@@ -36,7 +36,9 @@ print(f"Opening book loaded: {len(df)} openings")
 
 
 def get_book_move(moves_so_far: str) -> str | None:
-    matches = df[df["pgn"].str.startswith(moves_so_far.strip())]
+    moves_so_far = moves_so_far.strip()
+    # Match whole moves only, so "O-O" doesn't pick up lines that continue with "O-O-O"
+    matches = df[df["pgn"].str.startswith(moves_so_far + " ")]
     if matches.empty:
         return None
 

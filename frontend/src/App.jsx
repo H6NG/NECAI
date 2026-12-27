@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Chess } from "chess.js"
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:5001"
@@ -19,6 +19,17 @@ function getBoardFromFen(chess) {
 }
 
 const toSquare = (row, col) => FILES[col] + (8 - row)
+
+// new Chess(fen) drops the move history, which the opening book needs
+function cloneGame(chess) {
+  const copy = new Chess()
+  copy.loadPgn(chess.pgn())
+  return copy
+}
+
+// Moves in the opening book's format: "1. e4 e5 2. Nf3" (chess.pgn() adds headers and "*")
+const toMovetext = (chess) =>
+  chess.history().map((san, i) => (i % 2 === 0 ? `${i / 2 + 1}. ${san}` : san)).join(" ")
 
 function getCaptured(chess) {
   const start = { P: 8, N: 2, B: 2, R: 2, Q: 1 }
@@ -77,6 +88,9 @@ export default function App() {
   const [playerColor, setPlayerColor] = useState("white")
   const [moveHistory, setMoveHistory] = useState([])
 
+  // Start waking a sleeping Render instance before the first move is played
+  useEffect(() => { fetch(`${API_URL}/health`).catch(() => {}) }, [])
+
   const botColor = playerColor === "white" ? "black" : "white"
   const isFlipped = playerColor === "black"
   const displayRows = isFlipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7]
@@ -89,7 +103,7 @@ export default function App() {
       const res = await fetch(`${API_URL}/move`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fen: c.fen(), pgn_so_far: c.pgn(), color }),
+        body: JSON.stringify({ fen: c.fen(), pgn_so_far: toMovetext(c), color }),
       })
       return await res.json()
     } catch (e) {
@@ -118,7 +132,7 @@ export default function App() {
       return
     }
 
-    const next = new Chess(currentChess.fen())
+    const next = cloneGame(currentChess)
     const move = next.move({
       from: data.move_uci.slice(0, 2),
       to: data.move_uci.slice(2, 4),
@@ -160,7 +174,7 @@ export default function App() {
 
     const from = toSquare(draggedFrom.row, draggedFrom.col)
     const to = toSquare(row, col)
-    const next = new Chess(chess.fen())
+    const next = cloneGame(chess)
     const move = next.move({ from, to, promotion: "q" })
     setDraggedFrom(null)
     setLegalTargets([])
