@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { Chess } from "chess.js"
+import { browserMove, warmUpEngine } from "./engine"
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:5001"
 
@@ -30,6 +31,14 @@ function cloneGame(chess) {
 // Moves in the opening book's format: "1. e4 e5 2. Nf3" (chess.pgn() adds headers and "*")
 const toMovetext = (chess) =>
   chess.history().map((san, i) => (i % 2 === 0 ? `${i / 2 + 1}. ${san}` : san)).join(" ")
+
+// Draws the backend reported as game over; repetition needs the history kept by cloneGame
+function drawReason(chess) {
+  if (chess.isThreefoldRepetition()) return "threefold_repetition"
+  if (chess.isInsufficientMaterial()) return "insufficient_material"
+  if (chess.isDrawByFiftyMoves()) return "fifty_moves"
+  return null
+}
 
 function getCaptured(chess) {
   const start = { P: 8, N: 2, B: 2, R: 2, Q: 1 }
@@ -88,8 +97,11 @@ export default function App() {
   const [playerColor, setPlayerColor] = useState("white")
   const [moveHistory, setMoveHistory] = useState([])
 
-  // Start waking a sleeping Render instance before the first move is played
-  useEffect(() => { fetch(`${API_URL}/health`).catch(() => {}) }, [])
+  // Load the browser engine and wake the fallback backend before the first move is played
+  useEffect(() => {
+    warmUpEngine()
+    fetch(`${API_URL}/health`).catch(() => {})
+  }, [])
 
   const botColor = playerColor === "white" ? "black" : "white"
   const isFlipped = playerColor === "black"
@@ -113,9 +125,14 @@ export default function App() {
   }
 
   async function makeBotMove(currentChess, color) {
+    const draw = drawReason(currentChess)
+    if (draw) { setStatus(`Game over — ${draw}`); return }
+
     setStatus("NECAI is thinking…")
     setIsThinking(true)
-    const data = await requestBotMove(currentChess, color)
+    const data =
+      (await browserMove(currentChess.fen(), toMovetext(currentChess), color)) ??
+      (await requestBotMove(currentChess, color))
     if (!data) { setStatus("Backend offline"); setIsThinking(false); return }
 
     if (data.game_over) {
@@ -151,6 +168,7 @@ export default function App() {
 
     if (next.isCheckmate()) setStatus("Checkmate")
     else if (next.isStalemate()) setStatus("Stalemate")
+    else if (drawReason(next)) setStatus(`Game over — ${drawReason(next)}`)
     else if (next.inCheck()) setStatus("Check")
     else setStatus("Your move")
     setIsThinking(false)
