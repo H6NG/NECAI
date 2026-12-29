@@ -11,40 +11,52 @@ A chess engine combining a C++ classical search with a PyTorch neural evaluator 
 
 ## How it plays
 
-For each move the API runs:
+The bot runs in the player's browser: the C++ engine is compiled to WebAssembly and the neural model runs with `onnxruntime-web`, both in a Web Worker. For each move:
 
 1. **Hardcoded first move** — `1.e4` if NECAI is white from the starting position
-2. **Opening book** — looks up the current PGN in a Lichess opening dataset; if matched, plays the book move
-3. **Classical C++ engine** — negamax + alpha-beta + quiescence at depth 2
-4. **Neural eval** — computed for the current position and shown in the UI as a second opinion (display only, not used for move selection)
+2. **Opening book** — looks up the moves played so far in a Lichess opening dataset; if matched, plays the book move
+3. **Classical C++ engine** — negamax + alpha-beta + quiescence at depth 4; returns the best move plus up to 4 more moves within 30 centipawns of it
+4. **Neural eval** — scores the position after each of those candidates and picks the best one for NECAI's side
 
-The classical engine drives all decisions outside of book; the neural eval is informational.
+The engine decides which moves are good enough; the model chooses between them. If the model hasn't loaded yet (or `VITE_MODEL_URL` isn't set), the engine's best move is played and the neural eval shows "—".
+
+If the browser engine fails, the UI falls back to the Flask API, which plays the classical engine at depth 3 and shows the neural eval as display only.
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────┐      HTTP       ┌──────────────┐    subprocess    ┌────────────────┐
-│  React UI   │ ─────────────►  │  Flask API   │ ───────────────► │  necai_engine  │
-│  (Vite)     │                 │  (api/app.py)│                  │  (C++ binary)  │
-└─────────────┘                 └──────────────┘                  └────────────────┘
-                                       │
-                                       ▼
-                                ┌──────────────┐
-                                │ PyTorch JIT  │
-                                │ neural eval  │
-                                └──────────────┘
+Player's browser
+┌─────────────┐  postMessage  ┌──────────────────────────────────────────┐
+│  React UI   │ ────────────► │  Web Worker (frontend/src/engine/)       │
+│  (Vite)     │               │  ├─ opening book   (openings.json)       │
+└─────────────┘               │  ├─ C++ engine     (WebAssembly)         │
+       │                      │  └─ neural eval    (ONNX Runtime)        │
+       │ fallback only        └──────────────────────────────────────────┘
+       ▼
+┌──────────────┐    subprocess    ┌────────────────┐
+│  Flask API   │ ───────────────► │  necai_engine  │
+│  (api/app.py)│                  │  (C++ binary)  │
+└──────────────┘                  └────────────────┘
+       │
+       ▼
+┌──────────────┐
+│ PyTorch JIT  │
+│ neural eval  │
+└──────────────┘
 ```
 
 | Layer            | Implementation                                                         |
 |------------------|------------------------------------------------------------------------|
 | Search           | C++ negamax + alpha-beta + quiescence (`engine/search.cpp`)            |
 | Classical eval   | C++ heuristic (`evaluator/classical_eval/eval.cpp`)                    |
-| Neural eval      | PyTorch ResNet, 6 ResBlocks @ 128 ch (`evaluator/neural_eval/struct.py`) |
+| Neural eval      | PyTorch ResNet, 6 ResBlocks @ 128 ch, 6.15M params (`evaluator/neural_eval/struct.py`) |
 | Move generator   | C++ pseudo-legal + legality filter (`documentation/moves.cpp`)         |
 | Opening book     | HuggingFace `h4ng/necai/openings` parquet, PGN-prefix lookup           |
-| API              | Flask + `python-chess` (`api/app.py`)                                  |
+| Browser engine   | C++ → WebAssembly via Emscripten (`engine/wasm_api.cpp`), Web Worker (`frontend/src/engine/`) |
+| Browser model    | ONNX export, FP16 weights (12.3 MB), `onnxruntime-web`                 |
+| API              | Flask + `python-chess` + gunicorn (`api/app.py`), fallback only        |
 | Frontend         | React + Vite + Tailwind (`frontend/`)                                  |
 
 ---
@@ -54,12 +66,15 @@ The classical engine drives all decisions outside of book; the neural eval is in
 ```
 NECAI/
 ├── main.cpp                 # C++ engine entry point
-├── Makefile                 # Builds necai_engine + top_moves
+├── Makefile                 # Builds necai_engine, top_moves, wasm, model, book
 ├── necai_engine             # Compiled C++ binary
+├── render.yaml              # Render deploy config (backend)
 ├── api/
-│   └── app.py               # Flask API (move endpoint, opening book, neural eval)
+│   ├── app.py               # Flask API (move endpoint, opening book, neural eval)
+│   └── export_book.py       # Exports the opening book for the browser
 ├── engine/
-│   ├── search.cpp/.h        # Negamax + quiescence
+│   ├── search.cpp/.h        # Negamax + quiescence + candidate moves
+│   ├── wasm_api.cpp         # WebAssembly entry point (necai_search)
 │   ├── top_moves.cpp        # Returns top-K classical candidates
 │   ├── hybrid_engine.py     # (Experimental) classical candidates → neural rerank
 │   └── neural_engine.py     # (Experimental) Python negamax with neural leaves
@@ -70,22 +85,27 @@ NECAI/
 │       ├── train.py         # Stockfish-supervised training
 │       ├── inference.py     # Single-FEN inference
 │       ├── fast_inference.py# Batched JIT inference
-│       └── export_jit.py    # TorchScript export
+│       ├── export_jit.py    # TorchScript export
+│       └── export_onnx.py   # ONNX export for the browser
 ├── documentation/           # Board / move generator (C++)
 ├── database/                # Memoization parquet builders
 ├── training/                # Game generators (Stockfish self-play)
 ├── frontend/                # React UI
-└── test/                    # Engine smoke tests
+│   └── src/engine/          # Browser engine: worker, WebAssembly build, book, encoder
+├── test/                    # Engine smoke tests
+└── timeline.md              # Day-by-day history of the repo
 ```
 
 ---
 
 ## Classical search (C++)
 
-- Negamax with alpha-beta pruning
-- Move ordering: captures first
-- Quiescence search at leaves (extends through captures, with checkmate/stalemate detection so a forced mate at the leaf is scored as `-99999` instead of a static eval)
+- Negamax with alpha-beta pruning (the root narrows the window as it finds better moves)
+- Move ordering: captures first, MVV-LVA
+- Quiescence search at leaves (extends through captures only, or every move when in check, with checkmate/stalemate detection so a forced mate at the leaf is scored as `-99999` instead of a static eval)
 - Static eval combines material, piece-square tables, pawn structure (doubled, isolated), king pawn shield, and mobility differential
+- Candidate moves for the neural model: the best move gets an exact score, and every other move gets a cheap null-window test of whether it reaches `best − margin`
+- Speed: depth 3 takes about 0.01 s natively (it was 13.7 s before the December 2026 speedup); in the browser, depth 4 averages about 0.13 s
 
 ```bash
 ./necai_engine "<fen>" <depth>
@@ -123,6 +143,16 @@ python -m evaluator.neural_eval.train --from-disk
 python -m evaluator.neural_eval.export_jit     # produce JIT model for fast inference
 ```
 
+### Browser model
+The browser runs an ONNX copy of the JIT model. Weights are stored as FP16 (12.3 MB instead of 24.6 MB) and cast back to FP32, so the math is unchanged: on 500 test positions the max difference from the `.pt` model is 0.0004, and every eval has the same sign.
+
+```bash
+make model                       # necai_eval_jit.pt → frontend/public/models/necai_eval.onnx
+make model PT=path/to/new.pt     # export a different model
+```
+
+The `.onnx` file is git-ignored. In production it's downloaded from Hugging Face: set `VITE_MODEL_URL` on the frontend to its `resolve/main/...` URL. A model with different inputs also needs `frontend/src/engine/encode.js` updated (it's a JS port of `board_to_tensor_and_scalars` in `struct.py`).
+
 ---
 
 ## Building
@@ -130,7 +160,12 @@ python -m evaluator.neural_eval.export_jit     # produce JIT model for fast infe
 ```bash
 make                  # builds necai_engine
 make top_moves        # builds optional candidate generator (used by hybrid_engine)
+make wasm             # builds frontend/src/engine/necai_engine.js (needs Emscripten: brew install emscripten)
+make book             # exports the opening book to frontend/src/engine/openings.json
+make model            # exports the neural model to ONNX for the browser
 ```
+
+`necai_engine.js` and `openings.json` are committed, so the frontend builds without Emscripten. Rebuild them after changing the C++ engine or the opening book.
 
 Python deps:
 ```bash
@@ -147,14 +182,40 @@ API:
 python api/app.py     # serves on :5001
 ```
 
+Tests:
+```bash
+bash test/test_engine.sh
+```
+
 ---
 
-## Decision pipeline (`api/app.py` → `/move`)
+## Deployment
+
+Both parts are on Render and redeploy when `master` is pushed:
+
+- **Backend** (`necai-backend`, from `render.yaml`): gunicorn serving `api/app.py`, with `ENGINE_DEPTH` (default 3). Python deps come from `requirements.txt`, exported from `uv.lock` with `uv export --no-dev --no-hashes --format requirements-txt -o requirements.txt`.
+- **Frontend**: static site built from `frontend/`, with `VITE_API_URL` (backend URL) and `VITE_MODEL_URL` (ONNX model URL).
+
+Since moves are computed in the player's browser, the backend's free tier no longer limits how many people can play at once.
+
+---
+
+## Decision pipeline
+
+### Browser (`frontend/src/engine/engine.worker.js`)
+
+1. Hardcoded `1.e4` if NECAI is white from the start position
+2. Opening book lookup against the moves played so far
+3. WebAssembly engine at depth 4: best move + up to 4 candidates within 30 cp
+4. Neural eval of the current position and of each candidate's resulting position
+5. Play the candidate the model rates best for NECAI's side (the engine's best move if the model isn't loaded)
+
+### API fallback (`api/app.py` → `/move`)
 
 1. Validate the incoming FEN — return immediately on game-over
 2. Hardcoded `1.e4` if NECAI is white from the start position
 3. Opening book lookup against the current PGN
-4. Classical C++ engine at depth 2 if no book match
+4. Classical C++ engine at `ENGINE_DEPTH` (default 3) if no book match
 5. Compute neural eval of the current position (display only)
 6. Return chosen move + both evals to the UI
 
@@ -166,10 +227,12 @@ python api/app.py     # serves on :5001
 |-----------------|-------------------------------|
 | Languages       | C++17, Python 3.13, JS        |
 | Search          | C++ (hand-written)            |
-| ML              | PyTorch + TorchScript JIT     |
-| Chess library   | `python-chess` (Python side)  |
-| API             | Flask + flask-cors            |
+| ML              | PyTorch + TorchScript JIT, ONNX + onnxruntime-web |
+| Chess library   | `python-chess` (Python side), `chess.js` (browser) |
+| WebAssembly     | Emscripten                    |
+| API             | Flask + flask-cors + gunicorn |
 | Frontend        | React + Vite + Tailwind       |
+| Hosting         | Render                        |
 | Datasets        | Hugging Face Hub              |
 | Self-play       | Stockfish 17                  |
 
@@ -185,10 +248,11 @@ python api/app.py     # serves on :5001
 
 ## Status
 
-🚧 Active development.
-- Classical search: functional, with quiescence checkmate detection in place
-- Neural evaluator: trained but output was poorly calibrated (saturating at ±1); architecture now has a `Tanh` output layer and is being retrained
+🚧 Active development. See [timeline.md](timeline.md) for the day-by-day history.
+- Classical search: functional and fast (depth 4 in the browser), with quiescence checkmate detection in place
+- Neural evaluator: chooses between the engine's closest candidate moves in the browser; display only in the API fallback. The browser needs the ONNX model hosted on Hugging Face (`VITE_MODEL_URL`)
 - Opening book: small (~3.6k named openings); coverage runs out by move 4–5
+- Dependencies: no known vulnerabilities as of 2026-12-29 (`pip-audit`, `npm audit`)
 
 ## License
 
