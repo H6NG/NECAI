@@ -112,6 +112,42 @@ std::vector<ScoredMove> Search::top_k_moves(int depth, int k) {
     return scored;
 }
 
+// The best move, then up to K-1 more moves scoring at least best - margin, in move order.
+// Only the best move's score is exact: the others get a yes/no null-window test against
+// that cutoff, which is far cheaper than scoring each one exactly (see top_k_moves).
+std::vector<ScoredMove> Search::candidate_moves(int depth, int margin, int k) {
+    std::vector<Move> moves = generator.generate_moves();
+    order_moves(moves, board);
+
+    Move best = moves[0];
+    int best_score = std::numeric_limits<int>::min() + 1;
+    for (const auto& move : moves) {
+        board.make_move(move);
+        int score = -negamax(depth - 1, std::numeric_limits<int>::min() + 1, -best_score);
+        board.unmake_move(move);
+
+        if (score > best_score) {
+            best_score = score;
+            best = move;
+        }
+    }
+
+    std::vector<ScoredMove> candidates = {{best, best_score}};
+    int cutoff = best_score - margin;
+    for (const auto& move : moves) {
+        if ((int)candidates.size() >= k) break;
+        if (move.from == best.from && move.to == best.to && move.promotion == best.promotion) continue;
+
+        // Null window around the cutoff: the score comes back >= cutoff only if the move reaches it
+        board.make_move(move);
+        int score = -negamax(depth - 1, -cutoff, -cutoff + 1);
+        board.unmake_move(move);
+
+        if (score >= cutoff) candidates.push_back({move, cutoff});
+    }
+    return candidates;
+}
+
 int Search::negamax(int depth, int alpha, int beta) {
     if (depth == 0) return quiescence(alpha, beta);
 

@@ -1,4 +1,5 @@
 #include "eval.h"
+#include <cstdlib>
 
 const int Eval::PAWN_TABLE[64] = {
      0,  0,  0,  0,  0,  0,  0,  0,

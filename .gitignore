@@ -13,5 +13,8 @@ necai_engine
 top_moves
 eval_stream
 
+# Exported models are uploaded to Hugging Face, not committed (make model)
+*.onnx
+
 __pycache__/
 .DS_Store

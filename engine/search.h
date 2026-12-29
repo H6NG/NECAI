@@ -16,6 +16,7 @@ class Search {
         Search(Board& board);
         Move best_move(int depth);
         std::vector<ScoredMove> top_k_moves(int depth, int k);
+        std::vector<ScoredMove> candidate_moves(int depth, int margin, int k);
 
     private:
 
