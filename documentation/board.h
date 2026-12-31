@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include <array>
+#include <cstdint>
 #include "move.h"
 
 class Board {
@@ -24,6 +25,9 @@ class Board {
         bool is_in_check(bool is_white) const;
         bool is_square_attacked(int square, bool by_white) const;
         void flip_turn();
+        //Zobrist key of the position (pieces, side to move, castling, en passant), for the search cache
+        uint64_t hash() const { return hash_key; }
+        uint64_t compute_hash() const; //from scratch, to check the incremental one
 
     private: 
 
@@ -37,6 +41,7 @@ class Board {
         int halfmove; 
         int fullmove;
         int king_square[2] = {-1, -1}; //[0] white, [1] black, so is_in_check doesn't scan the board
+        uint64_t hash_key = 0; //updated by make_move, restored by unmake_move
 
         //helper func 
         void parse_pieces(const std::string& board_part); 
@@ -55,6 +60,7 @@ class Board {
             bool castle_bk; 
             bool castle_bq;
             int halfmove;
+            uint64_t hash_key;
 
         };
         //std::vector<BoardState> history; 

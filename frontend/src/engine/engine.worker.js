@@ -9,14 +9,15 @@ import openings from "./openings.json"
 import { bookMove } from "./book.js"
 import { encodePosition } from "./encode.js"
 
-const SEARCH_DEPTH = 4
+const MAX_DEPTH = 8
+const TIME_LIMIT_MS = 1000 // deepens until this runs out, but always finishes depth 3
 const MARGIN = 30 // centipawns: the model only chooses between moves this close to the best
 const CANDIDATES = 5
 const MODEL_URL = import.meta.env.VITE_MODEL_URL ?? "/models/necai_eval.onnx"
 const STARTING_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
 const search = createEngine().then((engine) =>
-  engine.cwrap("necai_search", "string", ["string", "number", "number", "number"]),
+  engine.cwrap("necai_search", "string", ["string", "number", "number", "number", "number"]),
 )
 
 // The model is optional and downloads in the background: until it's ready (or if it
@@ -70,7 +71,7 @@ async function chooseMove({ fen, movetext, color }) {
     }
   }
 
-  const result = JSON.parse((await search)(fen, SEARCH_DEPTH, MARGIN, CANDIDATES))
+  const result = JSON.parse((await search)(fen, MAX_DEPTH, MARGIN, CANDIDATES, TIME_LIMIT_MS))
   if (result.game_over) return result
 
   const candidates = result.candidates.map((c) => ({ ...c, ...played(fen, c.move) }))
@@ -93,6 +94,7 @@ async function chooseMove({ fen, movetext, color }) {
     source,
     engine_eval: result.engine_eval,
     model_eval: evals ? evals[0] : null,
+    depth: result.depth,
     game_over: false,
   }
 }

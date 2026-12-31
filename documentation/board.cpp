@@ -2,12 +2,44 @@
 #include <sstream> 
 #include <stdexcept> //for exceptions no assertion with cassert
 
+// Zobrist hashing: one random 64-bit key per (piece, square), castling rights combination,
+// en passant file and side to move. A position's hash is the XOR of the keys that apply,
+// so make_move can update it by XORing out what changed instead of rescanning the board.
+namespace {
+    struct ZobristKeys {
+        uint64_t piece[13][64];
+        uint64_t castling[16];
+        uint64_t en_passant[8];
+        uint64_t black_to_move;
+
+        ZobristKeys() {
+            uint64_t seed = 0x9E3779B97F4A7C15ULL; //fixed seed: same keys every run
+            auto next = [&]() { //splitmix64
+                uint64_t z = (seed += 0x9E3779B97F4A7C15ULL);
+                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+                z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+                return z ^ (z >> 31);
+            };
+            for (auto& row : piece) for (auto& key : row) key = next();
+            for (auto& key : castling) key = next();
+            for (auto& key : en_passant) key = next();
+            black_to_move = next();
+        }
+    };
+    const ZobristKeys ZOBRIST;
+
+    int castling_index(bool wk, bool wq, bool bk, bool bq) {
+        return wk | (wq << 1) | (bk << 2) | (bq << 3);
+    }
+}
+
 //Time complexity of O(128) =~ O(1)
 //Space Complexity of O(n) because of istringstream ss(fen) so I change to by passing reference for O(1) 
 
 Board::Board() : white_turn(true), castle_wk(false), castle_wq(false), castle_bk(false), castle_bq(false), en_passant(-1), halfmove(0), fullmove(1){
 
     squares.fill(EMPTY);
+    hash_key = compute_hash();
 
 }
 
@@ -72,8 +104,20 @@ void Board::load_fen(const std::string& fen){
     parse_castling(section[2]); 
     parse_en_passant(section[3]); 
     parse_halfmove(section[4]);
-    parse_fullmove(section[5]); 
-    checkRep(); 
+    parse_fullmove(section[5]);
+    checkRep();
+    hash_key = compute_hash();
+}
+
+uint64_t Board::compute_hash() const {
+    uint64_t h = 0;
+    for (int sq = 0; sq < 64; sq++) {
+        if (squares[sq] != EMPTY) h ^= ZOBRIST.piece[squares[sq]][sq];
+    }
+    h ^= ZOBRIST.castling[castling_index(castle_wk, castle_wq, castle_bk, castle_bq)];
+    if (en_passant != -1) h ^= ZOBRIST.en_passant[en_passant % 8];
+    if (!white_turn) h ^= ZOBRIST.black_to_move;
+    return h;
 }
 bool Board::is_white_turn() const {
 
@@ -258,19 +302,33 @@ void Board::checkRep(){ //always need the prefix to include member func of Board
 
 void Board::make_move(const Move& move){
 
-    history[history_size++] = {en_passant, castle_wk, castle_wq, castle_bk, castle_bq, halfmove};
+    history[history_size++] = {en_passant, castle_wk, castle_wq, castle_bk, castle_bq, halfmove, hash_key};
     Piece piece = squares[move.from];
+
+    //XOR out the old castling rights and en passant file; the new ones go back in at the end
+    hash_key ^= ZOBRIST.castling[castling_index(castle_wk, castle_wq, castle_bk, castle_bq)];
+    if (en_passant != -1) hash_key ^= ZOBRIST.en_passant[en_passant % 8];
+
     if (move.is_en_passant) {
         int captured_pawn = move.to + (white_turn ? +8 : -8);
+        hash_key ^= ZOBRIST.piece[squares[captured_pawn]][captured_pawn];
         squares[captured_pawn] = EMPTY;
     }
     if (move.is_castling) {
-        if (move.to == 62) { squares[63] = EMPTY; squares[61] = WHITE_ROOK; }
-        if (move.to == 58) { squares[56] = EMPTY; squares[59] = WHITE_ROOK; }
-        if (move.to == 6) { squares[7] = EMPTY; squares[5] = BLACK_ROOK; }
-        if (move.to == 2) { squares[0] = EMPTY; squares[3] = BLACK_ROOK; }
+        auto move_rook = [&](int from, int to, Piece rook) {
+            squares[from] = EMPTY;
+            squares[to] = rook;
+            hash_key ^= ZOBRIST.piece[rook][from] ^ ZOBRIST.piece[rook][to];
+        };
+        if (move.to == 62) move_rook(63, 61, WHITE_ROOK);
+        if (move.to == 58) move_rook(56, 59, WHITE_ROOK);
+        if (move.to == 6) move_rook(7, 5, BLACK_ROOK);
+        if (move.to == 2) move_rook(0, 3, BLACK_ROOK);
     }
-    squares[move.to] = (move.promotion != EMPTY) ? move.promotion : piece;
+    if (squares[move.to] != EMPTY) hash_key ^= ZOBRIST.piece[squares[move.to]][move.to];
+    Piece placed = (move.promotion != EMPTY) ? move.promotion : piece;
+    hash_key ^= ZOBRIST.piece[piece][move.from] ^ ZOBRIST.piece[placed][move.to];
+    squares[move.to] = placed;
     squares[move.from] = EMPTY;
 
     bool is_double_push = (piece == WHITE_PAWN || piece == BLACK_PAWN) && abs(move.to - move.from) == 16;
@@ -292,6 +350,10 @@ void Board::make_move(const Move& move){
     if (!white_turn) fullmove++;
     //update the turn
     white_turn = !white_turn;
+
+    hash_key ^= ZOBRIST.castling[castling_index(castle_wk, castle_wq, castle_bk, castle_bq)];
+    if (en_passant != -1) hash_key ^= ZOBRIST.en_passant[en_passant % 8];
+    hash_key ^= ZOBRIST.black_to_move;
 }
 
 void Board::unmake_move(const Move& move){
@@ -305,6 +367,7 @@ void Board::unmake_move(const Move& move){
     castle_bk = prev.castle_bk;
     castle_bq = prev.castle_bq;
     halfmove = prev.halfmove;
+    hash_key = prev.hash_key;
 
     white_turn = !white_turn;
 
@@ -333,6 +396,7 @@ void Board::unmake_move(const Move& move){
 
 void Board::flip_turn() {
     white_turn = !white_turn;
+    hash_key ^= ZOBRIST.black_to_move;
 }
 
 bool Board::get_castling_wk() const { //const means it's only reading, not writing
