@@ -21,8 +21,9 @@ CORS(app, resources={r"/*": {"origins": "*"}})
 
 STARTING_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
-# Search depth. Tunable without a code change: depth 4 takes ~4.6s on a full
-# core, which times out on Render's free tier (0.1 CPU). Depth 3 is ~0.5s.
+# Search depth. Tunable without a code change. Since the December 2026 speedup,
+# depth 3 averages ~0.02s on a full core; depth 5 took ~3.4s on Render's free
+# tier (0.1 CPU). The browser engine normally plays instead of this API.
 ENGINE_DEPTH = int(os.environ.get("ENGINE_DEPTH", "3"))
 
 print("Loading opening book...")
