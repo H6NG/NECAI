@@ -26,7 +26,7 @@ class Search {
         void set_cache(bool enabled) { use_cache = enabled; } //off = the old search: no cache, killers or deepening
         void set_pruning(bool enabled) { use_pruning = enabled; } //null-move pruning and late-move reductions
 
-        static const int MIN_DEPTH = 3;
+        static const int MIN_DEPTH = 4; //worst case ~0.5 s natively on the test positions
 
     private:
 

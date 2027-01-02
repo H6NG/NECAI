@@ -15,12 +15,12 @@ The bot runs in the player's browser: the C++ engine is compiled to WebAssembly 
 
 1. **Hardcoded first move** — `1.e4` if NECAI is white from the starting position
 2. **Opening book** — looks up the moves played so far in a Lichess opening dataset; if matched, plays the book move
-3. **Classical C++ engine** — negamax + alpha-beta + quiescence, searching deeper until 1 second runs out (always at least depth 3); returns the best move plus up to 4 more moves within 30 centipawns of it
+3. **Classical C++ engine** — negamax + alpha-beta + quiescence, searching deeper until 1 second runs out (always at least depth 4); returns the best move plus up to 4 more moves within 30 centipawns of it
 4. **Neural eval** — scores the position after each of those candidates and picks the best one for NECAI's side
 
 The engine decides which moves are good enough; the model chooses between them. If the model hasn't loaded yet (or `VITE_MODEL_URL` isn't set), the engine's best move is played and the neural eval shows "—".
 
-If the browser engine fails, the UI falls back to the Flask API, which plays the classical engine at depth 3 and shows the neural eval as display only.
+If the browser engine fails, the UI falls back to the Flask API, which plays the classical engine at depth 4 and shows the neural eval as display only.
 
 ---
 
@@ -103,7 +103,7 @@ NECAI/
 - Negamax with alpha-beta pruning (the root narrows the window as it finds better moves)
 - Move ordering: cached best move, then captures (MVV-LVA), then killer moves (quiet moves that caused a cutoff at the same depth)
 - Transposition table: a 12 MB cache of positions already searched, keyed by a Zobrist hash that `make_move` updates incrementally. It's empty at the start of each move
-- Iterative deepening: depth 1, 2, 3, … Each pass puts the previous best move first, and in the browser the search stops at a 1 s time limit (depth 3 always finishes)
+- Iterative deepening: depth 1, 2, 3, … Each pass puts the previous best move first, and in the browser the search stops at a 1 s time limit (depth 4 always finishes)
 - Null-move pruning: if passing the turn still leaves the opponent unable to reach beta at reduced depth, the position is cut. Skipped in check and when only pawns are left (zugzwang)
 - Late-move reductions: quiet moves after the first three are searched 1 ply shallower first, and again at full depth only if they look better
 - Quiescence search at leaves (extends through captures only, or every move when in check, with checkmate/stalemate detection so a forced mate at the leaf is scored as `-99999` instead of a static eval)
@@ -199,7 +199,7 @@ bash test/test_engine.sh
 
 Both parts are on Render and redeploy when `master` is pushed:
 
-- **Backend** (`necai-backend`, from `render.yaml`): gunicorn serving `api/app.py`, with `ENGINE_DEPTH` (default 3). Python deps come from `requirements.txt`, exported from `uv.lock` with `uv export --no-dev --no-hashes --format requirements-txt -o requirements.txt`.
+- **Backend** (`necai-backend`, from `render.yaml`): gunicorn serving `api/app.py`, with `ENGINE_DEPTH` (default 4). Python deps come from `requirements.txt`, exported from `uv.lock` with `uv export --no-dev --no-hashes --format requirements-txt -o requirements.txt`.
 - **Frontend**: static site built from `frontend/`, with `VITE_API_URL` (backend URL) and `VITE_MODEL_URL` (ONNX model URL).
 
 Since moves are computed in the player's browser, the backend's free tier no longer limits how many people can play at once.
@@ -212,7 +212,7 @@ Since moves are computed in the player's browser, the backend's free tier no lon
 
 1. Hardcoded `1.e4` if NECAI is white from the start position
 2. Opening book lookup against the moves played so far
-3. WebAssembly engine with a 1 s time limit (at least depth 3): best move + up to 4 candidates within 30 cp
+3. WebAssembly engine with a 1 s time limit (at least depth 4): best move + up to 4 candidates within 30 cp
 4. Neural eval of the current position and of each candidate's resulting position
 5. Play the candidate the model rates best for NECAI's side (the engine's best move if the model isn't loaded)
 
@@ -221,7 +221,7 @@ Since moves are computed in the player's browser, the backend's free tier no lon
 1. Validate the incoming FEN — return immediately on game-over
 2. Hardcoded `1.e4` if NECAI is white from the start position
 3. Opening book lookup against the current PGN
-4. Classical C++ engine at `ENGINE_DEPTH` (default 3) if no book match
+4. Classical C++ engine at `ENGINE_DEPTH` (default 4) if no book match
 5. Compute neural eval of the current position (display only)
 6. Return chosen move + both evals to the UI
 

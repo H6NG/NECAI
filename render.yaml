@@ -22,6 +22,7 @@ services:
       # build time is still present at runtime (free instances have no disk).
       - key: HF_HOME
         value: /opt/render/project/src/.hf
-      # Depth 4 is ~4.6s on a full core, which times out on 0.1 CPU. Depth 3 is ~0.5s.
+      # Depth 4 averages ~0.08s on a full core with the search cache and pruning
+      # (worst ~0.5s), so about 1s on average on 0.1 CPU.
       - key: ENGINE_DEPTH
-        value: "3"
+        value: "4"
