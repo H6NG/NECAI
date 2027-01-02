@@ -24,6 +24,7 @@ class Search {
         int depth_reached() const { return completed_depth; }
         long node_count() const { return nodes; }
         void set_cache(bool enabled) { use_cache = enabled; } //off = the old search: no cache, killers or deepening
+        void set_pruning(bool enabled) { use_pruning = enabled; } //null-move pruning and late-move reductions
 
         static const int MIN_DEPTH = 3;
 
@@ -44,6 +45,7 @@ class Search {
         };
         std::vector<CacheEntry> cache;
         bool use_cache = true;
+        bool use_pruning = true;
 
         //Killer moves: quiet moves that caused a cutoff at this depth, tried right after captures
         static const int MAX_KILLER_DEPTH = 64;
@@ -55,7 +57,7 @@ class Search {
         bool stopped = false; //out of time: every search below returns at once, result discarded
         std::chrono::steady_clock::time_point deadline;
 
-        int negamax(int depth, int alpha, int beta);
+        int negamax(int depth, int alpha, int beta, bool allow_null = true);
         int quiescence(int alpha, int beta);
         std::vector<ScoredMove> candidates_at(int depth, std::vector<Move>& moves, int margin, int k);
         bool out_of_time();

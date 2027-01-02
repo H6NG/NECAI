@@ -22,6 +22,10 @@ class Board {
         //pushes moves to vector<StateBoard> history from both players
         void make_move(const Move& move);
         void unmake_move(const Move& move);
+        //"Pass": the other side moves twice. Only for null-move pruning in the search
+        void make_null_move();
+        void unmake_null_move();
+        bool has_non_pawn_material(bool is_white) const;
         bool is_in_check(bool is_white) const;
         bool is_square_attacked(int square, bool by_white) const;
         void flip_turn();
