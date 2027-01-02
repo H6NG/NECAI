@@ -162,7 +162,7 @@ export default function App() {
     setMoveHistory((prev) => [...prev, move.san])
     setLastBotMove(data.move || data.move_uci)
     setLastMoveSquares({ from: data.move_uci.slice(0, 2), to: data.move_uci.slice(2, 4) })
-    setLastSource(data.source ?? null)
+    setLastSource(data.depth ? `${data.source} · depth ${data.depth}` : data.source ?? null)
     setEngineEval(data.engine_eval ?? null)
     setModelEval(data.model_eval ?? null)
 

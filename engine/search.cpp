@@ -2,8 +2,10 @@
  *
  * - Negamax
  * - Alpha-beta pruning
- * - Move ordering (captures first)
+ * - Move ordering (cached best move, then captures)
  * - Quiescence search
+ * - Transposition table (cache of positions already searched)
+ * - Iterative deepening, with an optional time limit
  * - Eval function
  */
 
@@ -12,7 +14,10 @@
 #include <stdexcept>
 #include <algorithm>
 
-Search::Search(Board& board) : board(board), generator(board), eval(board) {}
+// 2^19 entries of 24 bytes: 12 MB. Fresh for every Search, so nothing carries over between moves.
+static const size_t CACHE_ENTRIES = 1 << 19;
+
+Search::Search(Board& board) : board(board), generator(board), eval(board), cache(CACHE_ENTRIES) {}
 
 
 // Captures first, biggest victim taken by the cheapest attacker first (MVV-LVA),
@@ -27,9 +32,33 @@ static void order_moves(std::vector<Move>& moves, const Board& board) {
     });
 }
 
+// The cached best move from an earlier search of this position goes first.
+// It's only used if it's in the move list, so a hash collision can't produce an illegal move.
+static void move_to_front(std::vector<Move>& moves, int from, int to, int promotion) {
+    auto it = std::find_if(moves.begin(), moves.end(), [&](const Move& m) {
+        return m.from == from && m.to == to && m.promotion == promotion;
+    });
+    if (it != moves.end()) std::rotate(moves.begin(), it, it + 1);
+}
+
+static void move_to_front(std::vector<Move>& moves, const Move& move) {
+    move_to_front(moves, move.from, move.to, move.promotion);
+}
+
+// Counts nodes; with a time limit, checks the clock every 1024 nodes.
+bool Search::out_of_time() {
+    nodes++;
+    if (timed && !stopped && (nodes & 1023) == 0 && std::chrono::steady_clock::now() >= deadline) {
+        stopped = true;
+    }
+    return stopped;
+}
+
 // Quiescence search: keep searching captures at the leaf to avoid the horizon effect.
 // Only captures are searched here, so the full move list is only needed in check to spot mate.
 int Search::quiescence(int alpha, int beta) {
+    if (out_of_time()) return 0;
+
     bool in_check = board.is_in_check(board.is_white_turn());
     std::vector<Move> moves = generator.generate_moves(!in_check);
 
@@ -47,6 +76,7 @@ int Search::quiescence(int alpha, int beta) {
         board.make_move(move);
         int score = -quiescence(-beta, -alpha);
         board.unmake_move(move);
+        if (stopped) return 0;
 
         if (score >= beta) return beta;
         if (score > alpha) alpha = score;
@@ -67,20 +97,15 @@ Move Search::best_move(int depth) {
     }
 
     order_moves(moves, board);
+    timed = stopped = false;
 
+    // Iterative deepening: each depth puts the previous depth's best move first, and the
+    // cache sorts the moves below it, so the final search prunes far more
     Move best = moves[0];
-    int best_score = std::numeric_limits<int>::min() + 1;
-
-    // Each move's search only has to beat the best score so far, which lets alpha-beta prune.
-    for (const auto& move : moves) {
-        board.make_move(move);
-        int score = -negamax(depth - 1, std::numeric_limits<int>::min() + 1, -best_score);
-        board.unmake_move(move);
-
-        if (score > best_score) {
-            best_score = score;
-            best = move;
-        }
+    for (int d = use_cache ? 1 : depth; d <= depth; d++) {
+        best = candidates_at(d, moves, 0, 1).front().move;
+        move_to_front(moves, best);
+        completed_depth = d;
     }
 
     return best;
@@ -115,16 +140,17 @@ std::vector<ScoredMove> Search::top_k_moves(int depth, int k) {
 // The best move, then up to K-1 more moves scoring at least best - margin, in move order.
 // Only the best move's score is exact: the others get a yes/no null-window test against
 // that cutoff, which is far cheaper than scoring each one exactly (see top_k_moves).
-std::vector<ScoredMove> Search::candidate_moves(int depth, int margin, int k) {
-    std::vector<Move> moves = generator.generate_moves();
-    order_moves(moves, board);
-
+// Returns an empty list if the time ran out before it finished.
+std::vector<ScoredMove> Search::candidates_at(int depth, std::vector<Move>& moves, int margin, int k) {
     Move best = moves[0];
     int best_score = std::numeric_limits<int>::min() + 1;
+
+    // Each move's search only has to beat the best score so far, which lets alpha-beta prune.
     for (const auto& move : moves) {
         board.make_move(move);
         int score = -negamax(depth - 1, std::numeric_limits<int>::min() + 1, -best_score);
         board.unmake_move(move);
+        if (stopped) return {};
 
         if (score > best_score) {
             best_score = score;
@@ -142,14 +168,57 @@ std::vector<ScoredMove> Search::candidate_moves(int depth, int margin, int k) {
         board.make_move(move);
         int score = -negamax(depth - 1, -cutoff, -cutoff + 1);
         board.unmake_move(move);
+        if (stopped) return {};
 
         if (score >= cutoff) candidates.push_back({move, cutoff});
     }
     return candidates;
 }
 
+// Iterative deepening up to `depth`. With time_ms > 0, a depth that runs past the time limit
+// is abandoned and the last finished depth's candidates are returned.
+std::vector<ScoredMove> Search::candidate_moves(int depth, int margin, int k, int time_ms) {
+    auto start = std::chrono::steady_clock::now();
+    deadline = start + std::chrono::milliseconds(time_ms);
+
+    std::vector<Move> moves = generator.generate_moves();
+    if (moves.empty()) return {};
+    order_moves(moves, board);
+    stopped = false;
+
+    std::vector<ScoredMove> candidates;
+    for (int d = (use_cache || time_ms > 0) ? 1 : depth; d <= depth; d++) {
+        timed = time_ms > 0 && d > MIN_DEPTH;
+        std::vector<ScoredMove> found = candidates_at(d, moves, margin, k);
+        if (stopped) break;
+
+        candidates = found;
+        completed_depth = d;
+        move_to_front(moves, candidates[0].move);
+
+        // The next depth takes several times longer: don't start it if it can't finish
+        auto elapsed = std::chrono::steady_clock::now() - start;
+        if (time_ms > 0 && d >= MIN_DEPTH && elapsed > std::chrono::milliseconds(time_ms / 2)) break;
+    }
+    timed = false;
+    return candidates;
+}
+
 int Search::negamax(int depth, int alpha, int beta) {
     if (depth == 0) return quiescence(alpha, beta);
+    if (out_of_time()) return 0;
+
+    uint64_t key = board.hash();
+    CacheEntry* entry = use_cache ? &cache[key & (CACHE_ENTRIES - 1)] : nullptr;
+    bool hit = entry && entry->key == key;
+
+    // Only a score from the same depth is reused, so the cache never changes a result, only
+    // how fast it's found. An exact score works for any window; a bound only when it settles it.
+    if (hit && entry->depth == depth) {
+        if (entry->bound == EXACT) return std::clamp((int)entry->score, alpha, beta);
+        if (entry->bound == LOWER && entry->score >= beta) return beta;
+        if (entry->bound == UPPER && entry->score <= alpha) return alpha;
+    }
 
     std::vector<Move> moves = generator.generate_moves();
 
@@ -159,14 +228,50 @@ int Search::negamax(int depth, int alpha, int beta) {
     }
 
     order_moves(moves, board);
+    if (use_cache && depth < MAX_KILLER_DEPTH) {
+        // After the captures (sorted first), in reverse so slot 0 ends up first
+        auto quiet = std::find_if(moves.begin(), moves.end(), [](const Move& m) { return m.captured == EMPTY; });
+        for (int slot = 1; slot >= 0; slot--) {
+            auto it = std::find_if(quiet, moves.end(), [&](const Move& m) {
+                return m.from == killers[depth][slot][0] && m.to == killers[depth][slot][1];
+            });
+            if (it != moves.end()) std::rotate(quiet, it, it + 1);
+        }
+    }
+    if (hit) move_to_front(moves, entry->from, entry->to, entry->promotion);
 
+    int original_alpha = alpha;
+    Move best = moves[0];
+    Bound bound = UPPER;
     for (auto& move : moves) {
         board.make_move(move);
         int score = -negamax(depth - 1, -beta, -alpha);
         board.unmake_move(move);
+        if (stopped) return 0;
 
-        if (score >= beta) return beta;
-        if (score > alpha) alpha = score;
+        if (score >= beta) {
+            if (use_cache && move.captured == EMPTY && depth < MAX_KILLER_DEPTH &&
+                !(killers[depth][0][0] == move.from && killers[depth][0][1] == move.to)) {
+                killers[depth][1][0] = killers[depth][0][0];
+                killers[depth][1][1] = killers[depth][0][1];
+                killers[depth][0][0] = move.from;
+                killers[depth][0][1] = move.to;
+            }
+            alpha = beta;
+            best = move;
+            bound = LOWER;
+            break;
+        }
+        if (score > alpha) {
+            alpha = score;
+            best = move;
+        }
+    }
+    if (bound == UPPER && alpha > original_alpha) bound = EXACT;
+
+    if (entry) {
+        *entry = {key, alpha, (int8_t)depth, bound,
+                  (uint8_t)best.from, (uint8_t)best.to, (uint8_t)best.promotion};
     }
     return alpha;
 }
