@@ -6,6 +6,7 @@
  * - Quiescence search
  * - Transposition table (cache of positions already searched)
  * - Iterative deepening, with an optional time limit
+ * - Null-move pruning and late-move reductions
  * - Eval function
  */
 
@@ -204,7 +205,7 @@ std::vector<ScoredMove> Search::candidate_moves(int depth, int margin, int k, in
     return candidates;
 }
 
-int Search::negamax(int depth, int alpha, int beta) {
+int Search::negamax(int depth, int alpha, int beta, bool allow_null) {
     if (depth == 0) return quiescence(alpha, beta);
     if (out_of_time()) return 0;
 
@@ -220,10 +221,25 @@ int Search::negamax(int depth, int alpha, int beta) {
         if (entry->bound == UPPER && entry->score <= alpha) return alpha;
     }
 
+    bool in_check = board.is_in_check(board.is_white_turn());
+
+    // Null-move pruning: let the opponent move twice. If a shallower search still scores >= beta,
+    // a real move would too, so the position is cut without searching its moves.
+    // Not in check (passing would be illegal), never twice in a row, and not with only pawns
+    // left, where being forced to move can be what loses (zugzwang).
+    if (use_pruning && allow_null && depth >= 3 && !in_check && board.has_non_pawn_material(board.is_white_turn())) {
+        int reduction = depth >= 6 ? 3 : 2;
+        board.make_null_move();
+        int score = -negamax(depth - 1 - reduction, -beta, -beta + 1, false);
+        board.unmake_null_move();
+        if (stopped) return 0;
+        if (score >= beta) return beta;
+    }
+
     std::vector<Move> moves = generator.generate_moves();
 
     if (moves.empty()) {
-        if (board.is_in_check(board.is_white_turn())) return -99999; // checkmate
+        if (in_check) return -99999; // checkmate
         return 0; // stalemate
     }
 
@@ -243,11 +259,26 @@ int Search::negamax(int depth, int alpha, int beta) {
     int original_alpha = alpha;
     Move best = moves[0];
     Bound bound = UPPER;
+    int quiets_searched = 0;
     for (auto& move : moves) {
+        bool quiet = move.captured == EMPTY && move.promotion == EMPTY;
         board.make_move(move);
-        int score = -negamax(depth - 1, -beta, -alpha);
+
+        // Late-move reductions: quiet moves after the first three (hash move and killers come
+        // first) are rarely best, so they get a 1-ply-shallower null-window search first.
+        // Only if one beats alpha is it searched again at full depth.
+        int score;
+        bool reduce = use_pruning && quiet && quiets_searched >= 3 && depth >= 3 && !in_check &&
+                      !board.is_in_check(board.is_white_turn());
+        if (reduce) {
+            score = -negamax(depth - 2, -alpha - 1, -alpha);
+            if (score > alpha && !stopped) score = -negamax(depth - 1, -beta, -alpha);
+        } else {
+            score = -negamax(depth - 1, -beta, -alpha);
+        }
         board.unmake_move(move);
         if (stopped) return 0;
+        if (quiet) quiets_searched++;
 
         if (score >= beta) {
             if (use_cache && move.captured == EMPTY && depth < MAX_KILLER_DEPTH &&

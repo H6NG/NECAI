@@ -142,3 +142,19 @@ Day-by-day history of the repo, from the first commit. Only days with commits ar
   - So the backend's free tier no longer limits how many people can play at once.
 - Updated all dependencies with known vulnerabilities (`6ccc0dc`): Python (aiohttp, filelock, urllib3, setuptools, certifi, anyio, werkzeug, torch 2.11 → 2.13, multidict, fsspec, datasets, yarl) and npm (vite, postcss, nanoid, source-map-js). `pip-audit` and `npm audit` now report none.
 - README updated and this timeline added.
+
+### 2026-12-31: search cache and time limit
+- Cleanup: untracked `__pycache__` and `.DS_Store` files; updated a stale depth comment in `api/app.py` (`b42f02c`).
+- Search cache and time limit (`819ba34`):
+  - Zobrist hashing on the board, updated incrementally by `make_move` (checked against a full recompute on 7.6M positions);
+  - 12 MB transposition table. Scores are reused only from the same depth, so on 150 test positions the best scores match the old search exactly at depths 3–5;
+  - killer moves for move ordering;
+  - iterative deepening with a 1 s time limit in the browser (always finishing depth 3), and the UI shows the depth reached.
+  - Depth 4: 1.5× faster, worst case 1.51 s → 0.60 s. Depth 5: 1.8× faster, worst case 11.1 s → 5.0 s.
+- Reviewed by an independent agent: no wrong scores; one latent bug (the stop flag wasn't reset between searches) fixed before merging.
+
+### 2027-01-01: null-move pruning and late-move reductions
+- The CLI engine takes an optional time limit and reports the depth reached, so versions can be compared at equal time.
+- Null-move pruning and late-move reductions:
+  - in a 100-game match at 100 ms per move against the previous version, from 50 book openings with colours swapped: 32 wins, 55 draws, 13 losses (59.5%, about +67 Elo);
+  - average depth at 100 ms went from 4.1 to 4.8; in the browser's 1 s, middlegames reach depth 4–6 instead of 3–4.

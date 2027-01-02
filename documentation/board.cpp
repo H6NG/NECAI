@@ -394,6 +394,30 @@ void Board::unmake_move(const Move& move){
     if (!white_turn) fullmove--;
 }
 
+void Board::make_null_move() {
+    history[history_size++] = {en_passant, castle_wk, castle_wq, castle_bk, castle_bq, halfmove, hash_key};
+    if (en_passant != -1) hash_key ^= ZOBRIST.en_passant[en_passant % 8];
+    en_passant = -1;
+    white_turn = !white_turn;
+    hash_key ^= ZOBRIST.black_to_move;
+}
+
+void Board::unmake_null_move() {
+    BoardState prev = history[--history_size];
+    en_passant = prev.en_passant;
+    hash_key = prev.hash_key;
+    white_turn = !white_turn;
+}
+
+// Null-move pruning is unsafe in king-and-pawn endgames, where passing can be the only bad option
+bool Board::has_non_pawn_material(bool is_white) const {
+    for (Piece p : squares) {
+        if (p == EMPTY || is_white_piece(p) != is_white) continue;
+        if (p != WHITE_PAWN && p != BLACK_PAWN && p != WHITE_KING && p != BLACK_KING) return true;
+    }
+    return false;
+}
+
 void Board::flip_turn() {
     white_turn = !white_turn;
     hash_key ^= ZOBRIST.black_to_move;

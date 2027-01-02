@@ -15,7 +15,7 @@ The bot runs in the player's browser: the C++ engine is compiled to WebAssembly 
 
 1. **Hardcoded first move** — `1.e4` if NECAI is white from the starting position
 2. **Opening book** — looks up the moves played so far in a Lichess opening dataset; if matched, plays the book move
-3. **Classical C++ engine** — negamax + alpha-beta + quiescence at depth 4; returns the best move plus up to 4 more moves within 30 centipawns of it
+3. **Classical C++ engine** — negamax + alpha-beta + quiescence, searching deeper until 1 second runs out (always at least depth 3); returns the best move plus up to 4 more moves within 30 centipawns of it
 4. **Neural eval** — scores the position after each of those candidates and picks the best one for NECAI's side
 
 The engine decides which moves are good enough; the model chooses between them. If the model hasn't loaded yet (or `VITE_MODEL_URL` isn't set), the engine's best move is played and the neural eval shows "—".
@@ -101,15 +101,21 @@ NECAI/
 ## Classical search (C++)
 
 - Negamax with alpha-beta pruning (the root narrows the window as it finds better moves)
-- Move ordering: captures first, MVV-LVA
+- Move ordering: cached best move, then captures (MVV-LVA), then killer moves (quiet moves that caused a cutoff at the same depth)
+- Transposition table: a 12 MB cache of positions already searched, keyed by a Zobrist hash that `make_move` updates incrementally. It's empty at the start of each move
+- Iterative deepening: depth 1, 2, 3, … Each pass puts the previous best move first, and in the browser the search stops at a 1 s time limit (depth 3 always finishes)
+- Null-move pruning: if passing the turn still leaves the opponent unable to reach beta at reduced depth, the position is cut. Skipped in check and when only pawns are left (zugzwang)
+- Late-move reductions: quiet moves after the first three are searched 1 ply shallower first, and again at full depth only if they look better
 - Quiescence search at leaves (extends through captures only, or every move when in check, with checkmate/stalemate detection so a forced mate at the leaf is scored as `-99999` instead of a static eval)
 - Static eval combines material, piece-square tables, pawn structure (doubled, isolated), king pawn shield, and mobility differential
 - Candidate moves for the neural model: the best move gets an exact score, and every other move gets a cheap null-window test of whether it reaches `best − margin`
-- Speed: depth 3 takes about 0.01 s natively (it was 13.7 s before the December 2026 speedup); in the browser, depth 4 averages about 0.13 s
+- Speed: depth 3 takes about 0.01 s natively (it was 13.7 s before the December 2026 speedup). In 1 s the browser typically reaches depth 4–6 in the middlegame and 8 in simple endgames (on an M-series Mac; slower devices get less)
+- `Search::set_cache(false)` and `set_pruning(false)` switch these off, to compare against the plain search
 
 ```bash
-./necai_engine "<fen>" <depth>
-# → {"best_move": "e2e4", "engine_eval": 25, "game_over": false}
+./necai_engine "<fen>" <depth> [time_ms]
+# → {"best_move": "e2e4", "engine_eval": 25, "depth": 4, "game_over": false}
+# with time_ms, depth is the maximum and "depth" is how deep it got in time
 ```
 
 ---
@@ -206,7 +212,7 @@ Since moves are computed in the player's browser, the backend's free tier no lon
 
 1. Hardcoded `1.e4` if NECAI is white from the start position
 2. Opening book lookup against the moves played so far
-3. WebAssembly engine at depth 4: best move + up to 4 candidates within 30 cp
+3. WebAssembly engine with a 1 s time limit (at least depth 3): best move + up to 4 candidates within 30 cp
 4. Neural eval of the current position and of each candidate's resulting position
 5. Play the candidate the model rates best for NECAI's side (the engine's best move if the model isn't loaded)
 
@@ -249,7 +255,7 @@ Since moves are computed in the player's browser, the backend's free tier no lon
 ## Status
 
 🚧 Active development. See [timeline.md](timeline.md) for the day-by-day history.
-- Classical search: functional and fast (depth 4 in the browser), with quiescence checkmate detection in place
+- Classical search: functional and fast (1 s per move in the browser, typically depth 4–6), with quiescence checkmate detection in place. The UI shows the depth each move reached
 - Neural evaluator: chooses between the engine's closest candidate moves in the browser; display only in the API fallback. The browser needs the ONNX model hosted on Hugging Face (`VITE_MODEL_URL`)
 - Opening book: small (~3.6k named openings); coverage runs out by move 4–5
 - Dependencies: no known vulnerabilities as of 2026-12-29 (`pip-audit`, `npm audit`)
