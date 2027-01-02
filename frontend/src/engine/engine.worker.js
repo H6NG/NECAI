@@ -10,7 +10,7 @@ import { bookMove } from "./book.js"
 import { encodePosition } from "./encode.js"
 
 const MAX_DEPTH = 8
-const TIME_LIMIT_MS = 1000 // deepens until this runs out, but always finishes depth 3
+const TIME_LIMIT_MS = 1000 // deepens until this runs out, but always finishes depth 4
 const MARGIN = 30 // centipawns: the model only chooses between moves this close to the best
 const CANDIDATES = 5
 const MODEL_URL = import.meta.env.VITE_MODEL_URL ?? "/models/necai_eval.onnx"

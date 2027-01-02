@@ -21,10 +21,10 @@ CORS(app, resources={r"/*": {"origins": "*"}})
 
 STARTING_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
-# Search depth. Tunable without a code change. Since the December 2026 speedup,
-# depth 3 averages ~0.02s on a full core; depth 5 took ~3.4s on Render's free
-# tier (0.1 CPU). The browser engine normally plays instead of this API.
-ENGINE_DEPTH = int(os.environ.get("ENGINE_DEPTH", "3"))
+# Search depth. Tunable without a code change. With the search cache and pruning,
+# depth 4 averages ~0.08s on a full core (worst ~0.5s), so roughly 10x that on
+# Render's free tier (0.1 CPU). The browser engine normally plays instead of this API.
+ENGINE_DEPTH = int(os.environ.get("ENGINE_DEPTH", "4"))
 
 print("Loading opening book...")
 parquet_path = hf_hub_download(
